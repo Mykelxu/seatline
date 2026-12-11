@@ -1,0 +1,46 @@
+name: Seatline checks
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_DB: seatline_test, POSTGRES_USER: seatline, POSTGRES_PASSWORD: seatline_dev}
+        ports: ['55434:5432']
+        options: --health-cmd "pg_isready -U seatline -d seatline_test" --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['56379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17', cache: maven, cache-dependency-path: backend/pom.xml}
+      - run: chmod +x backend/mvnw
+      - run: ./mvnw -B verify
+        working-directory: backend
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+  packaged-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: docker compose up --build -d
+      - name: Wait for the API
+        run: for i in $(seq 1 60); do curl -fsS http://localhost:8080/actuator/health && exit 0; sleep 2; done; docker compose logs; exit 1
+      - run: node scripts/contention.mjs
+      - if: always()
+        run: docker compose down

@@ -1,0 +1,16 @@
+{
+  "recorded_at": "2026-12-11T07:49:55.509Z",
+  "contenders": 100,
+  "max_in_flight": 8,
+  "successful_holds": 1,
+  "seat_conflicts": 99,
+  "checkout_retries": 12,
+  "orders_created": 1,
+  "tickets_sold": 1,
+  "oversold": false,
+  "hold_phase_ms": 1145,
+  "hold_latency_p50_ms": 19,
+  "hold_latency_p95_ms": 910,
+  "scope": "Local HTTP contention check, not a production throughput benchmark",
+  "fixture_event": "59f7ee4d-1b14-4cc2-9c3a-fb14a8c3dc1d"
+}
