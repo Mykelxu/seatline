@@ -1,105 +1,75 @@
 # Seatline
 
-An event-ticketing platform built with **Java 17 / Spring Boot 4.2, PostgreSQL 17, Redis 7, TypeScript, React, and Docker**.
+Seatline is an event-booking app where you can discover an event, pick your seats, and reserve them while you check out. Organizers can publish events, and buyers can find their confirmed bookings under My tickets.
 
-Discover an event, select seats, hold them for two minutes, and complete a simulated checkout. Organizers can publish events. The backend focuses on the hard part: keeping reservations and orders correct when requests race, retry, or arrive after a hold expires.
+The tricky part is keeping reservations correct when people want the same seats. A seating map can look available in two browsers at once, and a checkout request can be sent twice when someone's connection drops. Seatline handles those decisions in the backend: reservations are atomic, holds expire after two minutes, and retrying a purchase returns the same order.
+
+**Java / Spring Boot - PostgreSQL - Redis - React / TypeScript - Docker**
 
 ![Seatline event discovery](docs/home.png)
-![Interactive seat selection and checkout](docs/seats.png)
 
-This is a portfolio project with fictional events and simulated payments. Initial implementation was created with AI assistance. It is not deployed as a production ticketing business.
+## Booking a seat
 
-## Run on demand
+Choose an event and select up to six seats. Reserving starts a two-minute countdown, which survives a page refresh. You can release the seats, finish checkout, or let the reservation expire so someone else can book them.
 
-Start Docker Desktop, then from this directory:
+Checkout is simulated: there are no card details or actual charges. The decline option lets you see what happens when payment fails without losing a still-active reservation. Confirmed bookings show the event, seats, and total in My tickets.
+
+![Seat selection and reservation countdown](docs/seats.png)
+
+## How it works
+
+The React frontend talks to a Spring Boot API. PostgreSQL stores events, reservations, orders, and tickets. Redis runs an atomic rate limiter for booking requests.
+
+When someone reserves several seats, the API locks those seat rows in a consistent order and checks their availability in one transaction. Either every requested seat is reserved or none is. Checkout checks that the hold still belongs to the visitor and has not expired, calculates the total from the stored price, and writes the order and tickets together. A unique constraint prevents two tickets from being issued for the same seat.
+
+Both reservation and checkout requests accept idempotency keys. If a client loses the response and sends the same request again, it gets the original reservation or order. Expiry is decided using database time, so the browser's countdown is never the authority on whether a purchase can complete.
+
+```mermaid
+flowchart LR
+    Browser[React / TypeScript] --> API[Spring Boot API]
+    API -->|rate limit| Redis[(Redis)]
+    API -->|transactions + seat locks| DB[(PostgreSQL)]
+    DB --> Holds[Reservations]
+    DB --> Orders[Orders + tickets]
+```
+
+## Running it
+
+Start Docker Desktop, then run:
 
 ```sh
 docker compose up --build -d
 ```
 
-Open **http://localhost:8080**. The Java container serves the React frontend and API on the same origin. PostgreSQL stores events, holds, orders, tickets, and idempotency records. Redis handles booking admission rate limits.
+Open **http://localhost:8080**. The Docker build bundles the React frontend into the Java app, so everything is served from the same address.
 
-**Stop when finished:**
+To stop it:
 
 ```sh
 docker compose down
 ```
 
-Database data persists in the `seatline-data` volume. No restart policy automatically starts services. Runtime memory limits are configured: app 384 MiB, PostgreSQL 256 MiB, Redis 96 MiB. Docker Desktop itself uses additional memory, and image builds have separate resource needs. Quit Docker Desktop after stopping the project if you want that memory back.
+Booking data stays in the PostgreSQL volume. Services do not restart automatically. Runtime memory limits are set to 384 MiB for the app, 256 MiB for PostgreSQL, and 96 MiB for Redis; image builds and Docker Desktop use additional memory.
 
-## Try it
+For event creation, choose **Host an event** and enter the local organizer key `local-demo-organizer`. Set `ORGANIZER_KEY` to change it. The included credentials and HTTP cookie settings are intended for local development; hosted setup needs its own secrets and HTTPS configuration.
 
-1. Choose **After Hours**, then select one or more seats.
-2. Reserve them. Refresh the browser: the reservation and its remaining time return.
-3. Enable **Test a declined payment** to exercise the failure path. No order is created; the seats remain held until expiry.
-4. Disable the checkbox and confirm. **My tickets** shows the order and seat numbers.
-5. In another browser profile, try reserving the same seats. The server rejects conflicting reservations.
-6. Let a hold expire. Another visitor can reclaim those seats without waiting for a cleanup job.
+## Checking the booking guarantees
 
-No card details or actual money are involved. A ticket record is a demo booking confirmation, not a valid admission credential.
+The backend has 13 integration tests against real PostgreSQL and Redis. They cover competing buyers, multi-seat transactions, duplicate requests, expiration, session ownership, payment declines, and rate limits. The frontend has three tests, and GitHub Actions checks both builds plus the complete Docker application.
 
-**Organizer:** click **Host an event** and use the local development key `local-demo-organizer`. Set the `ORGANIZER_KEY` environment variable before starting Compose to change it. This shared development key is not a production identity/role system. Never expose the default configuration to the internet.
-
-## Why this backend is interesting
-
-- **Atomic multi-seat holds:** lock selected seat rows in a consistent order; if any seat is unavailable, reserve none.
-- **Expiration without a sweeper:** database time determines whether a hold is live. Expired seats can be reclaimed directly.
-- **Idempotent submission and checkout:** a session-scoped key and transactional request record return the original result when a client retries. Different request contents with the same key return 409.
-- **No duplicate sold seat:** both seat locking and a unique `(event_id, seat_no)` ticket constraint enforce correctness.
-- **Safe deadline checks:** checkout checks expiry after acquiring seat locks and again before confirming the hold. Failure rolls back the entire order transaction.
-- **Redis admission rate limiting:** an atomic Lua counter allows 30 attempts per session/operation per minute. Redis failure makes new booking mutations fail closed; it never becomes the inventory authority.
-- **Session ownership:** opaque HttpOnly, SameSite=Strict cookies scope holds and orders to an anonymous visitor. Another session cannot inspect or purchase their hold.
-- **Live availability:** the seat map polls every three seconds. Stale displays cannot bypass the server's reservation transaction.
-
-There is no virtual waiting-room queue, real payment integration, account login, or fraud prevention in this version. Rate limiting is not a substitute for those systems.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    Browser[React / TypeScript] -->|same-origin JSON + HttpOnly cookie| API[Spring Boot API]
-    API -->|atomic Lua rate check| Redis[(Redis)]
-    API -->|transaction + ordered seat locks| DB[(PostgreSQL)]
-    DB --> Holds[Expiring holds]
-    DB --> Orders[Orders + unique tickets]
-    DB --> Keys[Idempotency records]
-```
-
-See [transaction design](docs/design.md), [API reference](docs/api.md), [verification evidence](docs/verification.md), and [interview walkthrough](docs/interview.md).
-
-## Tests and reproducible contention check
-
-Java integration tests run against **real PostgreSQL and Redis**, not an in-memory SQL substitute. Create isolated dependencies:
-
-```sh
-docker run --name seatline-check-pg --memory=256m -e POSTGRES_DB=seatline_test -e POSTGRES_USER=seatline -e POSTGRES_PASSWORD=seatline_dev -p 127.0.0.1:55434:5432 -d postgres:17-alpine
-docker run --name seatline-check-redis --memory=96m -p 127.0.0.1:56379:6379 -d redis:7-alpine
-cd backend
-./mvnw verify
-```
-
-Windows: use `.\mvnw.cmd verify`. Wait for PostgreSQL to be ready. Tests refuse to truncate a database whose name is not `seatline_test`. Stop these containers after testing. Their host ports overlap with the development Compose dependencies, so run one setup at a time.
-
-```sh
-cd frontend
-npm ci
-npm test
-npm run build
-```
-
-With the complete app running, from the repository root:
+The HTTP contention test sends 100 competing requests for one seat, with up to eight requests in flight. The recorded run produced one reservation and 99 conflicts. Twelve matching checkout requests then produced one order and one sold seat.
 
 ```sh
 node scripts/contention.mjs
 ```
 
-The script creates a labeled fixture event, sends **100 competing reservation requests with at most eight in flight**, and checks that only one buyer reserves the contested seat. It then retries checkout twelve times and verifies one order and one sold seat. It leaves the fixture event in the local database; it never deletes existing events. See the [recorded result](docs/contention.json). This is a correctness test under contention, not a production capacity benchmark.
+Run it while the app is available. It creates a labeled test event and leaves it in the database. [Recorded results](docs/contention.json) include the test conditions and timings.
 
-GitHub Actions runs the Java integration suite, frontend tests/build, and the packaged Docker application with the HTTP contention script.
+[API reference](docs/api.md) - [Transaction design](docs/design.md) - [Test setup](docs/testing.md) - [Verification notes](docs/verification.md)
 
-## Develop from source
+## Development
 
-Java 17+, Node 22+, Docker, and the included Maven wrapper:
+With Java 17+ and Node 22+ installed:
 
 ```sh
 docker compose up -d db redis
@@ -107,7 +77,7 @@ cd backend
 ./mvnw spring-boot:run
 ```
 
-Second terminal:
+On Windows, use `.\mvnw.cmd spring-boot:run`. In another terminal:
 
 ```sh
 cd frontend
@@ -115,12 +85,6 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:5173. Vite proxies `/api` to the Java backend. Shut down both processes and `docker compose down` after use.
+Open http://localhost:5173. Vite forwards API requests to the Java server. Stop both processes and run `docker compose down` when finished.
 
-## Scope and next steps
-
-The frontend restores the most recently reserved hold in that browser; other abandoned holds expire naturally. Cookie sessions last 24 hours. There is no account-based ticket recovery across devices. The development cookie is not `Secure` because local HTTP is supported; HTTPS deployments need secure cookies, proper identity, CSRF/threat review, and organizer authorization. Visitors can create new anonymous sessions, so the session-based rate limit is not an anti-bot defense.
-
-Prices and totals are calculated server-side. There is no external payment provider, payment webhook, email delivery, cancellation/refund workflow, ticket-scanning endpoint, or inventory editing after event creation. Orders are limited to the most recent 100 per visitor. Expired hold and request records need a retention policy for long-running deployments.
-
-A useful next extension is payment authorization plus a transactional outbox for ticket delivery. This requires careful reconciliation of payment success with inventory expiry; it should not be added as a cosmetic payment form.
+The app currently uses anonymous browser sessions and simulated payments. It does not implement user accounts, refunds, real ticket scanning, or a waiting room. PostgreSQL remains the source of truth for seat ownership; Redis rate limiting is not an inventory lock or an anti-bot system.
