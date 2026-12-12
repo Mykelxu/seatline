@@ -33,6 +33,22 @@ flowchart LR
     DB --> Orders[Orders + tickets]
 ```
 
+## Quick browser demo
+
+To try the interface without Java, PostgreSQL, Redis, or Docker:
+
+```sh
+cd frontend
+npm ci
+npm run dev:demo
+```
+
+Open **http://localhost:5173**. The preview supports browsing, seat selection, reservation expiry, simulated checkout, and saved tickets using local browser storage. A visible banner identifies demo mode, and **Reset demo** clears its sample bookings. The organizer key in this mode is `demo`.
+
+This mode does not connect to the Java API or demonstrate its shared-inventory/concurrency guarantees. The regular Docker build still uses the real backend.
+
+For a free static deployment, import the repository into Vercel, set the root directory to `frontend`, and use the included `vercel.json`. It builds with `npm run build:demo` and publishes `dist`; no backend has to wake up before the interface opens. The same build output can be served by Cloudflare Pages. Neither option runs the Java server.
+
 ## Running it
 
 Start Docker Desktop, then run:

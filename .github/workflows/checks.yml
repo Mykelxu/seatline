@@ -32,6 +32,8 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - run: npm run build:demo
+        working-directory: frontend
   packaged-e2e:
     runs-on: ubuntu-latest
     steps:
